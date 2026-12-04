@@ -476,3 +476,109 @@ def frechet_distance(a, b):
     # Return a standard Python float.
     return distance.item()
 
+# Step 7 - denoising_loss
+@torch.no_grad()
+def denoising_loss(denoiser, x0, alpha_bar, k, xi):
+    """
+    Evaluate the denoising loss at a fixed diffusion noise level.
+
+    For each noise draw, generate noisy samples using:
+
+        x_t = sqrt(alpha_bar[k]) * x0
+              + sqrt(1 - alpha_bar[k]) * xi
+
+    Call the denoiser separately for each noise draw and calculate
+    the mean squared prediction error, summed over feature dimensions.
+
+    Args:
+        denoiser (callable): Noise predictor accepting (x, k).
+        x0 (torch.Tensor): Clean data points of shape (n, d).
+        alpha_bar (torch.Tensor): Cumulative noise schedule
+            of length T + 1.
+        k (int): Diffusion step index.
+        xi (torch.Tensor): Pre-generated Gaussian noise
+            of shape (N, n, d).
+
+    Returns:
+        float: Average denoising loss over all noise draws
+               and clean data points.
+    """
+
+    # Validate input dimensions.
+    if x0.ndim != 2:
+        raise ValueError("x0 must have shape (n, d).")
+
+    if xi.ndim != 3:
+        raise ValueError("xi must have shape (N, n, d).")
+
+    if xi.shape[1:] != x0.shape:
+        raise ValueError("xi must have shape (N, n, d), matching x0.")
+
+    if xi.shape[0] == 0 or x0.shape[0] == 0:
+        raise ValueError("At least one noise draw and one data point are required.")
+
+    if alpha_bar.ndim != 1:
+        raise ValueError("alpha_bar must be a 1-dimensional tensor.")
+
+    # Convert the diffusion step index to a Python integer.
+    k = int(k.item()) if isinstance(k, torch.Tensor) else int(k)
+
+    if k < 0 or k >= alpha_bar.numel():
+        raise ValueError("k must be a valid index in alpha_bar.")
+
+    # Match the clean data's device and dtype.
+    xi = xi.to(device=x0.device, dtype=x0.dtype)
+
+    # Retrieve the cumulative noise level.
+    alpha_t = alpha_bar[k].to(
+        device=x0.device,
+        dtype=x0.dtype
+    )
+
+    # Calculate the signal and noise scaling factors.
+    signal_scale = torch.sqrt(alpha_t)
+    noise_scale = torch.sqrt(1.0 - alpha_t)
+
+    # Number of noise draws and clean data points.
+    N, n, d = xi.shape
+
+    # Create one step-index tensor for all data points.
+    k_batch = torch.full(
+        (n,),
+        k,
+        dtype=torch.long,
+        device=x0.device
+    )
+
+    total_loss = 0.0
+
+    # Process each noise draw separately.
+    for i in range(N):
+
+        # Generate noisy samples for the current draw.
+        # Shape: (n, d).
+        x_t = (
+            signal_scale * x0
+            + noise_scale * xi[i]
+        )
+
+        # Predict the injected noise for this draw.
+        # The denoiser is called exactly once per draw.
+        predicted_noise = denoiser(x_t, k_batch)
+
+        if predicted_noise.shape != xi[i].shape:
+            raise ValueError(
+                "The denoiser must return predictions matching the noise shape."
+            )
+
+        # Calculate squared prediction error.
+        # Sum over feature dimensions and average over data points.
+        loss = (
+            (predicted_noise - xi[i]) ** 2
+        ).sum(dim=-1).mean()
+
+        total_loss += loss.item()
+
+    # Average the loss over all noise draws.
+    return total_loss / N
+

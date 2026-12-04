@@ -16,6 +16,7 @@ python scaffold.py
 - [x] **4.** sde_sample
 - [x] **5.** memorized_fraction
 - [x] **6.** frechet_distance
+- [x] **7.** denoising_loss
 
 ---
 
