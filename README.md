@@ -21,6 +21,7 @@ python scaffold.py
 - [x] **9.** train_denoiser
 - [x] **10.** find_timescales
 - [x] **11.** rf_matrices
+- [x] **12.** rf_loss
 
 ---
 

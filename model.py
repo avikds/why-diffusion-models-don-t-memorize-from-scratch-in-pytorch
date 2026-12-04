@@ -1062,3 +1062,60 @@ def rf_matrices(W, x, t, xi):
 
     return U, V
 
+# Step 12 - rf_loss
+def rf_loss(A, U, V, t):
+    """
+    Compute the quadratic training loss of the random-features
+    score model.
+
+    The loss is defined as:
+
+        L(A) = 1
+             + Delta_t / (d * p) * Tr(A.T @ A @ U)
+             + 2 * sqrt(Delta_t) / (d * sqrt(p)) * Tr(A @ V)
+
+    where:
+
+        Delta_t = 1 - exp(-2t)
+
+    Args:
+        A (torch.Tensor): Trainable second-layer weights
+            of shape (d, p).
+        U (torch.Tensor): Feature covariance matrix
+            of shape (p, p).
+        V (torch.Tensor): Feature-noise cross-covariance matrix
+            of shape (p, d).
+        t (float): Fixed diffusion time.
+
+    Returns:
+        float: Scalar random-features training loss.
+    """
+
+    # Determine the data and random-feature dimensions.
+    d, p = A.shape
+
+    # Calculate the diffusion noise variance.
+    delta_t = 1.0 - math.exp(-2.0 * t)
+
+    # Calculate the quadratic contribution:
+    # Tr(A.T @ A @ U).
+    quadratic_term = torch.trace(
+        A.T @ A @ U
+    )
+
+    # Calculate the linear contribution:
+    # Tr(A @ V).
+    linear_term = torch.trace(
+        A @ V
+    )
+
+    # Combine all terms of the quadratic training loss.
+    loss = (
+        1.0
+        + (delta_t / (d * p)) * quadratic_term
+        + (2.0 * math.sqrt(delta_t) / (d * math.sqrt(p))) * linear_term
+    )
+
+    # Return the result as a standard Python float.
+    return loss.item()
+
