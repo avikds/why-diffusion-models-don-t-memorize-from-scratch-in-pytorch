@@ -1231,3 +1231,190 @@ def rf_gradient_flow(U, V, taus, t, d):
 
     return results
 
+# Step 14 - rf_tau_mem
+import numpy as np
+
+def rf_tau_mem(t, psi_p, psi_n, n_quad=40):
+    """
+    Compute the theoretical memorisation time of the random-features
+    score model using Gauss-Hermite quadrature.
+
+    The activation function is sigma(z) = tanh(z), and the data
+    distribution has unit variance.
+
+    Computes the expectations:
+
+        b_t = E[v * sigma(z(u, v))]
+
+        a_t = E[sigma(z(u, v)) * u] / exp(-t)
+
+        v_t2 = E[sigma(z(u, v)) * sigma(z(u, w))]
+               - a_t^2 * exp(-2t)
+
+        s_t2 = E[sigma(u)^2]
+               - a_t^2 * exp(-2t)
+               - v_t2 - b_t^2
+
+    Then calculates:
+
+        lambda_min = s_t2 + v_t2 *
+                     (1 - sqrt(psi_p / psi_n))^2
+
+        tau_mem = psi_p / (Delta_t * lambda_min)
+
+    All Gaussian expectations are evaluated using tensor-product
+    Gauss-Hermite quadrature for independent standard Gaussian
+    variables.
+
+    Args:
+        t (float): Fixed diffusion time.
+        psi_p (float): Random-feature aspect ratio.
+        psi_n (float): Sample-size aspect ratio.
+        n_quad (int): Number of Gauss-Hermite quadrature nodes
+            per dimension. Defaults to 40.
+
+    Returns:
+        dict: Dictionary containing the theoretical quantities:
+            a_t, b_t, v_t2, s_t2, lambda_min, tau_mem.
+    """
+
+    # Validate input parameters.
+    if not isinstance(n_quad, int) or isinstance(n_quad, bool) or n_quad < 1:
+        raise ValueError("n_quad must be a positive integer.")
+
+    if not all(np.isfinite(value) for value in (t, psi_p, psi_n)):
+        raise ValueError("All input parameters must be finite.")
+
+    if t < 0:
+        raise ValueError("Diffusion time t must be non-negative.")
+
+    if psi_p <= 0 or psi_n <= 0:
+        raise ValueError("psi_p and psi_n must be positive.")
+
+    # Calculate the diffusion noise variance.
+    exp_minus_t = np.exp(-t)
+    delta_t = -np.expm1(-2.0 * t)
+    sqrt_delta = np.sqrt(delta_t)
+
+    # --------------------------------------------------
+    # 1. Generate standard Gaussian Gauss-Hermite nodes.
+    # --------------------------------------------------
+
+    nodes, weights = np.polynomial.hermite_e.hermegauss(n_quad)
+
+    # Normalize the quadrature weights to represent
+    # expectations under a standard normal distribution.
+    weights = weights / weights.sum()
+
+    # --------------------------------------------------
+    # 2. Compute a_t and b_t using a two-dimensional grid.
+    # --------------------------------------------------
+
+    u, v = np.meshgrid(nodes, nodes, indexing="ij")
+
+    # Construct the product of the independent Gaussian weights.
+    weights_2d = weights[:, None] * weights[None, :]
+
+    # Compute the noisy Gaussian variable:
+    # z(u, v) = exp(-t) * u + sqrt(Delta_t) * v.
+    z_uv = exp_minus_t * u + sqrt_delta * v
+
+    # Apply the tanh activation.
+    sigma_uv = np.tanh(z_uv)
+
+    # Calculate a_t.
+    a_t = np.sum(
+        weights_2d * sigma_uv * u
+    ) / exp_minus_t
+
+    # Calculate b_t.
+    b_t = np.sum(
+        weights_2d * sigma_uv * v
+    )
+
+    # --------------------------------------------------
+    # 3. Compute v_t2 using a three-dimensional grid.
+    # --------------------------------------------------
+
+    # Generate independent standard Gaussian variables u, v, w.
+    u3, v3, w3 = np.meshgrid(
+        nodes,
+        nodes,
+        nodes,
+        indexing="ij"
+    )
+
+    # Construct the three-dimensional product weights.
+    weights_3d = (
+        weights[:, None, None]
+        * weights[None, :, None]
+        * weights[None, None, :]
+    )
+
+    # Calculate z(u, v) and z(u, w).
+    z_uv_3d = exp_minus_t * u3 + sqrt_delta * v3
+
+    z_uw_3d = exp_minus_t * u3 + sqrt_delta * w3
+
+    # Apply tanh to both correlated noisy variables.
+    sigma_uv_3d = np.tanh(z_uv_3d)
+
+    sigma_uw_3d = np.tanh(z_uw_3d)
+
+    # Compute the joint expectation:
+    # E[sigma(z(u,v)) * sigma(z(u,w))].
+    expected_product = np.sum(
+        weights_3d * sigma_uv_3d * sigma_uw_3d
+    )
+
+    # Calculate v_t squared.
+    v_t2 = expected_product - a_t**2 * exp_minus_t**2
+
+    # --------------------------------------------------
+    # 4. Compute s_t2 using a one-dimensional expectation.
+    # --------------------------------------------------
+
+    # Calculate E[sigma(u)^2].
+    expected_sigma_squared = np.sum(
+        weights * np.tanh(nodes)**2
+    )
+
+    # Calculate s_t squared.
+    s_t2 = (
+        expected_sigma_squared
+        - a_t**2 * exp_minus_t**2
+        - v_t2
+        - b_t**2
+    )
+
+    # --------------------------------------------------
+    # 5. Calculate the minimum spectral eigenvalue.
+    # --------------------------------------------------
+
+    lambda_min = (
+        s_t2
+        + v_t2 * (
+            1.0 - np.sqrt(psi_p / psi_n)
+        )**2
+    )
+
+    # --------------------------------------------------
+    # 6. Calculate the theoretical memorisation time.
+    # --------------------------------------------------
+
+    # At zero diffusion noise, the predicted timescale diverges.
+    if delta_t == 0.0:
+        tau_mem = float("inf")
+    else:
+        tau_mem = psi_p / (delta_t * lambda_min)
+
+    # Return all theoretical quantities as Python floats.
+    return {
+        "a_t": float(a_t),
+        "b_t": float(b_t),
+        "v_t2": float(v_t2),
+        "s_t2": float(s_t2),
+        "lambda_min": float(lambda_min),
+        "tau_mem": float(tau_mem)
+    }
+

@@ -23,6 +23,7 @@ python scaffold.py
 - [x] **11.** rf_matrices
 - [x] **12.** rf_loss
 - [x] **13.** rf_gradient_flow
+- [x] **14.** rf_tau_mem
 
 ---
 
