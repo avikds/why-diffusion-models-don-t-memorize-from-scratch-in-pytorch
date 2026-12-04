@@ -11,6 +11,7 @@ python scaffold.py
 ## Steps
 
 - [x] **1.** noise_schedule
+- [x] **2.** gmm_denoiser
 
 ---
 

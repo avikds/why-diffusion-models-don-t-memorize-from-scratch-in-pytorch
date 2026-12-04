@@ -58,3 +58,63 @@ def noise_schedule(T=1000, beta_1=1e-4, beta_T=2e-2):
 
     return alpha_bar, t
 
+# Step 2 - gmm_denoiser
+def gmm_denoiser(x, alpha_bar_t, mu):
+    """
+    Compute the exact noise prediction for a symmetric
+    two-component Gaussian mixture.
+
+    The data distribution is:
+        P0 = 0.5 * N(mu, I_d) + 0.5 * N(-mu, I_d)
+
+    The score of the noisy mixture is:
+        s(x, t) = mu * e^(-t) * tanh(x · mu * e^(-t)) - x
+
+    The corresponding noise prediction is:
+        epsilon(x, t) = -sqrt(Delta_t) * s(x, t)
+
+    Args:
+        x (torch.Tensor): Noisy input points of shape (B, d).
+        alpha_bar_t (float or torch.Tensor): Cumulative noise
+            schedule value. Accepts a scalar or shape (B, 1).
+        mu (torch.Tensor): Mean vector of shape (d,).
+
+    Returns:
+        torch.Tensor: Predicted noise of shape (B, d).
+    """
+
+    # Ensure alpha_bar_t and mu match the input's dtype and device.
+    alpha_bar_t = torch.as_tensor(
+        alpha_bar_t,
+        dtype=x.dtype,
+        device=x.device
+    )
+
+    mu = torch.as_tensor(
+        mu,
+        dtype=x.dtype,
+        device=x.device
+    )
+
+    # Compute e^(-t) = sqrt(alpha_bar_t).
+    sqrt_alpha_bar = torch.sqrt(alpha_bar_t)
+
+    # Compute the remaining noise variance.
+    delta_t = 1.0 - alpha_bar_t
+
+    # Calculate the projection of each noisy point onto the mean vector.
+    projection = torch.sum(x * mu, dim=-1, keepdim=True)
+
+    # Calculate the exact score of the noisy Gaussian mixture.
+    score = (
+        sqrt_alpha_bar
+        * mu
+        * torch.tanh(sqrt_alpha_bar * projection)
+        - x
+    )
+
+    # Convert the score into the corresponding noise prediction.
+    noise_pred = -torch.sqrt(delta_t) * score
+
+    return noise_pred
+
