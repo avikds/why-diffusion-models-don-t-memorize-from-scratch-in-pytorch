@@ -377,3 +377,102 @@ def memorized_fraction(samples, train, k=1 / 3):
     # Return the fraction of memorized samples as a Python float.
     return memorized.to(torch.float64).mean().item()
 
+# Step 6 - frechet_distance
+def frechet_distance(a, b):
+    """
+    Compute the Fréchet distance between two Gaussian distributions
+    fitted to two sets of sample points.
+
+    The distance is calculated as:
+
+        ||mean_a - mean_b||^2
+        + Tr(C_a + C_b - 2 * sqrt(C_a^(1/2) C_b C_a^(1/2)))
+
+    Sample covariance matrices use the unbiased estimator (N - 1).
+
+    Args:
+        a (torch.Tensor): First set of points of shape (Na, d).
+        b (torch.Tensor): Second set of points of shape (Nb, d).
+
+    Returns:
+        float: Fréchet distance between the fitted Gaussian distributions.
+    """
+
+    # Validate input dimensions.
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError("Both inputs must be 2-dimensional tensors.")
+
+    if a.shape[1] != b.shape[1]:
+        raise ValueError("Both datasets must have the same feature dimension.")
+
+    if a.shape[0] < 2 or b.shape[0] < 2:
+        raise ValueError("Each dataset must contain at least two samples.")
+
+    # Perform all calculations in float64 for numerical precision.
+    a = a.to(dtype=torch.float64)
+    b = b.to(device=a.device, dtype=torch.float64)
+
+    # Calculate the means of both datasets.
+    mean_a = a.mean(dim=0)
+    mean_b = b.mean(dim=0)
+
+    # Center the datasets around their respective means.
+    centered_a = a - mean_a
+    centered_b = b - mean_b
+
+    # Calculate unbiased covariance matrices using N - 1.
+    cov_a = (centered_a.T @ centered_a) / (a.shape[0] - 1)
+    cov_b = (centered_b.T @ centered_b) / (b.shape[0] - 1)
+
+    # Ensure the covariance matrices are symmetric.
+    cov_a = 0.5 * (cov_a + cov_a.T)
+    cov_b = 0.5 * (cov_b + cov_b.T)
+
+    # Compute the eigendecomposition of covariance matrix A.
+    eigenvalues_a, eigenvectors_a = torch.linalg.eigh(cov_a)
+
+    # Clamp negative eigenvalues to zero before taking square roots.
+    sqrt_eigenvalues_a = torch.sqrt(
+        torch.clamp(eigenvalues_a, min=0.0)
+    )
+
+    # Reconstruct the symmetric square root of covariance matrix A.
+    sqrt_cov_a = (
+        eigenvectors_a * sqrt_eigenvalues_a.unsqueeze(0)
+    ) @ eigenvectors_a.T
+
+    # Construct the symmetric matrix:
+    # C_a^(1/2) @ C_b @ C_a^(1/2).
+    middle = sqrt_cov_a @ cov_b @ sqrt_cov_a
+
+    # Remove small numerical asymmetries before eigendecomposition.
+    middle = 0.5 * (middle + middle.T)
+
+    # Compute eigenvalues of the middle matrix.
+    eigenvalues_middle = torch.linalg.eigvalsh(middle)
+
+    # The trace of the matrix square root equals the sum
+    # of the square roots of its non-negative eigenvalues.
+    trace_sqrt = torch.sqrt(
+        torch.clamp(eigenvalues_middle, min=0.0)
+    ).sum()
+
+    # Calculate the squared Euclidean distance between the means.
+    mean_distance = torch.sum((mean_a - mean_b) ** 2)
+
+    # Calculate the trace contribution from both covariance matrices.
+    covariance_distance = (
+        torch.trace(cov_a)
+        + torch.trace(cov_b)
+        - 2.0 * trace_sqrt
+    )
+
+    # Combine the mean and covariance contributions.
+    distance = mean_distance + covariance_distance
+
+    # Protect against tiny negative values caused by floating-point errors.
+    distance = torch.clamp(distance, min=0.0)
+
+    # Return a standard Python float.
+    return distance.item()
+
