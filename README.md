@@ -18,6 +18,7 @@ python scaffold.py
 - [x] **6.** frechet_distance
 - [x] **7.** denoising_loss
 - [x] **8.** Denoiser
+- [x] **9.** train_denoiser
 
 ---
 

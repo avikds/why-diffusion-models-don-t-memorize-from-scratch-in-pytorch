@@ -709,3 +709,165 @@ class Denoiser(nn.Module):
         # Project the final hidden representation to the data dimension.
         return self.out(h)
 
+# Step 9 - train_denoiser
+def train_denoiser(
+    model,
+    train,
+    alpha_bar,
+    n_steps,
+    batch_size,
+    lr,
+    generator,
+    eval_at=(),
+    evaluate=None
+):
+    """
+    Train a noise-prediction network using the Adam optimizer.
+
+    At every training step:
+        1. Sample training points with replacement.
+        2. Sample one diffusion step per training point.
+        3. Generate Gaussian noise.
+        4. Construct noisy training points.
+        5. Calculate the noise-prediction loss.
+        6. Perform one Adam optimization step.
+
+    At selected checkpoints, evaluate the model and record metrics.
+
+    Args:
+        model (nn.Module): Denoising neural network.
+        train (torch.Tensor): Training dataset of shape (n, d).
+        alpha_bar (torch.Tensor): Cumulative noise schedule
+            of length T + 1.
+        n_steps (int): Number of optimization steps.
+        batch_size (int): Requested training batch size.
+        lr (float): Adam learning rate.
+        generator (torch.Generator): Random number generator.
+        eval_at (iterable): Training steps at which evaluation
+            should be performed.
+        evaluate (callable, optional): Evaluation function that
+            accepts the model and returns a dictionary of metrics.
+
+    Returns:
+        list: Evaluation records in the format:
+            [{"step": tau, **metrics}, ...]
+    """
+
+    # Validate the training dataset.
+    if train.ndim != 2 or train.shape[0] == 0:
+        raise ValueError("train must have shape (n, d) with n > 0.")
+
+    if n_steps < 0:
+        raise ValueError("n_steps must be non-negative.")
+
+    if batch_size < 1:
+        raise ValueError("batch_size must be positive.")
+
+    # Total number of diffusion steps.
+    T = len(alpha_bar) - 1
+
+    # Actual batch size cannot exceed the training dataset size.
+    n = train.shape[0]
+    B = min(batch_size, n)
+
+    # Initialize the Adam optimizer.
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=lr
+    )
+
+    # Store evaluation results.
+    records = []
+
+    # Convert evaluation checkpoints into a set for fast lookup.
+    eval_steps = set(eval_at)
+
+    # Start training mode.
+    model.train()
+
+    # Perform the requested number of optimization steps.
+    for tau in range(1, n_steps + 1):
+
+        # --------------------------------------------------
+        # 1. Sample training points with replacement.
+        # --------------------------------------------------
+        idx = torch.randint(
+            0,
+            n,
+            (B,),
+            generator=generator
+        )
+
+        x0 = train[idx]
+
+        # --------------------------------------------------
+        # 2. Sample one diffusion step per training point.
+        # --------------------------------------------------
+        k = torch.randint(
+            1,
+            T + 1,
+            (B,),
+            generator=generator
+        )
+
+        # --------------------------------------------------
+        # 3. Generate Gaussian noise.
+        # --------------------------------------------------
+        xi = torch.randn(
+            B,
+            train.shape[1],
+            generator=generator
+        )
+
+        # --------------------------------------------------
+        # 4. Construct the noisy training samples.
+        # --------------------------------------------------
+        alpha_t = alpha_bar[k].unsqueeze(1)
+
+        x_t = (
+            torch.sqrt(alpha_t) * x0
+            + torch.sqrt(1.0 - alpha_t) * xi
+        )
+
+        # --------------------------------------------------
+        # 5. Calculate the noise-prediction loss.
+        # --------------------------------------------------
+        predicted_noise = model(x_t, k)
+
+        loss = (
+            (predicted_noise - xi) ** 2
+        ).sum(dim=1).mean()
+
+        # --------------------------------------------------
+        # 6. Perform one Adam optimization step.
+        # --------------------------------------------------
+        optimizer.zero_grad()
+
+        loss.backward()
+
+        optimizer.step()
+
+        # --------------------------------------------------
+        # 7. Evaluate the model at requested checkpoints.
+        # --------------------------------------------------
+        if tau in eval_steps and evaluate is not None:
+
+            # Switch to evaluation mode.
+            model.eval()
+
+            try:
+                # Collect evaluation metrics.
+                metrics = evaluate(model)
+
+                # Record the current training step and metrics.
+                records.append({
+                    "step": tau,
+                    **metrics
+                })
+
+            finally:
+                # Restore training mode.
+                model.train()
+
+    return records
+
