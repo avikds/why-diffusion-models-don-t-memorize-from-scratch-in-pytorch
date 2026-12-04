@@ -871,3 +871,100 @@ def train_denoiser(
 
     return records
 
+# Step 10 - find_timescales
+def find_timescales(steps, quality, f_mem, tol=3.0, f_thresh=0.05):
+    """
+    Extract the generalisation and memorisation timescales
+    from the training evaluation curves.
+
+    tau_gen:
+        First training step where the sample-quality distance
+        is at most tol times the minimum quality distance.
+
+    tau_mem:
+        First training time when the memorised fraction exceeds
+        f_thresh. The crossing time is linearly interpolated
+        between the surrounding checkpoints.
+
+    window:
+        Ratio of memorisation time to generalisation time.
+
+    Args:
+        steps (list): Increasing training checkpoints.
+        quality (list): Sample-quality distances at each checkpoint.
+            Lower values indicate better sample quality.
+        f_mem (list): Memorised fractions at each checkpoint.
+        tol (float): Quality threshold multiplier. Defaults to 3.0.
+        f_thresh (float): Memorisation threshold. Defaults to 0.05.
+
+    Returns:
+        dict: Dictionary containing:
+            tau_gen: Generalisation time.
+            tau_mem: Interpolated memorisation time or None.
+            window: Ratio tau_mem / tau_gen or None.
+    """
+
+    # Validate input lengths.
+    if len(steps) == 0:
+        raise ValueError("At least one training checkpoint is required.")
+
+    if len(steps) != len(quality) or len(steps) != len(f_mem):
+        raise ValueError("steps, quality, and f_mem must have equal lengths.")
+
+    # Find the minimum sample-quality distance.
+    min_quality = min(quality)
+
+    # Determine the generalisation quality threshold.
+    quality_threshold = tol * min_quality
+
+    # Find the first checkpoint satisfying the quality threshold.
+    tau_gen = None
+
+    for i, q in enumerate(quality):
+        if q <= quality_threshold:
+            tau_gen = steps[i]
+            break
+
+    # Find the first checkpoint where memorisation exceeds
+    # the specified threshold.
+    tau_mem = None
+
+    for i, f in enumerate(f_mem):
+
+        if f > f_thresh:
+
+            # If the threshold is already exceeded at the first
+            # checkpoint, use the first recorded training step.
+            if i == 0:
+                tau_mem = float(steps[0])
+
+            else:
+                # Retrieve the two checkpoints surrounding the crossing.
+                s_prev = steps[i - 1]
+                s_curr = steps[i]
+
+                f_prev = f_mem[i - 1]
+                f_curr = f_mem[i]
+
+                # Linearly interpolate the memorisation crossing time.
+                tau_mem = float(
+                    s_prev
+                    + (f_thresh - f_prev)
+                    / (f_curr - f_prev)
+                    * (s_curr - s_prev)
+                )
+
+            break
+
+    # Calculate the ratio between memorisation and generalisation times.
+    if tau_mem is not None and tau_gen is not None and tau_gen != 0:
+        window = float(tau_mem / tau_gen)
+    else:
+        window = None
+
+    return {
+        "tau_gen": tau_gen,
+        "tau_mem": tau_mem,
+        "window": window
+    }
+
