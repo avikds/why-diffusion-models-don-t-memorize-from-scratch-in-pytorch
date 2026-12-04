@@ -968,3 +968,97 @@ def find_timescales(steps, quality, f_mem, tol=3.0, f_thresh=0.05):
         "window": window
     }
 
+# Step 11 - rf_matrices
+def rf_matrices(W, x, t, xi):
+    """
+    Construct the two matrices U and V for the random-features
+    score model.
+
+    The noisy data points are:
+
+        x_t = exp(-t) * x + sqrt(Delta_t) * xi
+
+    where:
+
+        Delta_t = 1 - exp(-2t)
+
+    The random feature vector is:
+
+        phi = tanh(W @ x_t / sqrt(d))
+
+    The returned matrices are:
+
+        U = average(phi @ phi.T)   with shape (p, p)
+        V = average(phi @ xi.T)    with shape (p, d)
+
+    Averages are taken over all noise draws and data points.
+
+    Args:
+        W (torch.Tensor): Frozen first-layer weights of shape (p, d).
+        x (torch.Tensor): Clean data points of shape (n, d).
+        t (float): Fixed diffusion time.
+        xi (torch.Tensor): Gaussian noise of shape (N, n, d).
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor]:
+            U: Feature covariance matrix of shape (p, p).
+            V: Feature-noise cross-covariance matrix of shape (p, d).
+    """
+
+    # Validate input dimensions.
+    if W.ndim != 2 or x.ndim != 2 or xi.ndim != 3:
+        raise ValueError(
+            "Expected W (p, d), x (n, d), and xi (N, n, d)."
+        )
+
+    p, d = W.shape
+    n = x.shape[0]
+    N = xi.shape[0]
+
+    if x.shape[1] != d or xi.shape[1:] != x.shape:
+        raise ValueError(
+            "The feature dimensions and noise dimensions must match."
+        )
+
+    if N == 0 or n == 0 or d == 0:
+        raise ValueError("The input datasets must have nonzero dimensions.")
+
+    if t < 0:
+        raise ValueError("Diffusion time t must be non-negative.")
+
+    # Calculate the signal scaling and diffusion noise variance.
+    signal_scale = math.exp(-t)
+    delta_t = 1.0 - math.exp(-2.0 * t)
+    noise_scale = math.sqrt(delta_t)
+
+    # Construct noisy data points for every draw and training sample.
+    # Shape: (N, n, d).
+    x_t = (
+        signal_scale * x.unsqueeze(0)
+        + noise_scale * xi
+    )
+
+    # Calculate frozen random features using the tanh activation.
+    # Shape: (N, n, p).
+    phi = torch.tanh(
+        (x_t @ W.T) / math.sqrt(d)
+    )
+
+    # Flatten the noise-draw and sample dimensions.
+    # Shape: (N*n, p).
+    phi_flat = phi.reshape(N * n, p)
+
+    # Flatten the corresponding injected noise.
+    # Shape: (N*n, d).
+    xi_flat = xi.reshape(N * n, d)
+
+    # Calculate U: average outer product of feature vectors.
+    # Shape: (p, p).
+    U = (phi_flat.T @ phi_flat) / (N * n)
+
+    # Calculate V: average outer product of features and injected noise.
+    # Shape: (p, d).
+    V = (phi_flat.T @ xi_flat) / (N * n)
+
+    return U, V
+
