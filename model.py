@@ -315,3 +315,65 @@ def sde_sample(denoiser, x, alpha_bar, n_steps, generator=None):
 
     return x
 
+# Step 5 - memorized_fraction
+def memorized_fraction(samples, train, k=1 / 3):
+    """
+    Calculate the fraction of generated samples classified as memorized.
+
+    A generated sample is considered memorized when the ratio of its
+    distance to the nearest training point and its distance to the
+    second-nearest training point is strictly less than k.
+
+    Args:
+        samples (torch.Tensor): Generated samples of shape (M, d).
+        train (torch.Tensor): Training samples of shape (n, d),
+            where n >= 2.
+        k (float): Memorization threshold. Defaults to 1/3.
+
+    Returns:
+        float: Fraction of generated samples classified as memorized.
+    """
+
+    # Validate input dimensions.
+    if samples.ndim != 2 or train.ndim != 2:
+        raise ValueError("samples and train must be 2-dimensional tensors.")
+
+    if samples.shape[1] != train.shape[1]:
+        raise ValueError("samples and train must have the same feature dimension.")
+
+    if train.shape[0] < 2:
+        raise ValueError("At least two training samples are required.")
+
+    if samples.shape[0] == 0:
+        raise ValueError("At least one generated sample is required.")
+
+    if k < 0:
+        raise ValueError("k must be non-negative.")
+
+    # Calculate pairwise Euclidean distances between generated samples
+    # and all training samples using float64 for numerical precision.
+    distances = torch.cdist(
+        samples.to(torch.float64),
+        train.to(device=samples.device, dtype=torch.float64),
+        p=2
+    )
+
+    # Obtain the two smallest distances for each generated sample.
+    nearest_distances = torch.topk(
+        distances,
+        k=2,
+        dim=1,
+        largest=False
+    ).values
+
+    # Extract nearest and second-nearest training-point distances.
+    first_nearest = nearest_distances[:, 0]
+    second_nearest = nearest_distances[:, 1]
+
+    # Apply the strict memorization criterion.
+    # Cross-multiplication avoids division by zero.
+    memorized = first_nearest < k * second_nearest
+
+    # Return the fraction of memorized samples as a Python float.
+    return memorized.to(torch.float64).mean().item()
+
