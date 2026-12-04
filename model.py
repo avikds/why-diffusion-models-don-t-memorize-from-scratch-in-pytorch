@@ -1119,3 +1119,115 @@ def rf_loss(A, U, V, t):
     # Return the result as a standard Python float.
     return loss.item()
 
+# Step 13 - rf_gradient_flow
+def rf_gradient_flow(U, V, taus, t, d):
+    """
+    Compute the exact gradient-flow solution of the random-features
+    score model at the requested training times.
+
+    The gradient-flow equation is:
+
+        dA/dtau = -2 * Delta_t * (d/p) * A @ U
+                  -2 * d * sqrt(Delta_t) / sqrt(p) * V.T
+
+    with initial condition:
+
+        A(0) = 0
+
+    The solution is obtained using the eigendecomposition:
+
+        U = Q @ diag(lambda) @ Q.T
+
+        A(tau) = -sqrt(p / Delta_t) * V.T @ Q
+                 @ diag(g(lambda)) @ Q.T
+
+    where:
+
+        g(lambda) = (1 - exp(-c * lambda)) / lambda
+
+        c = 2 * Delta_t * d * tau / p
+
+    For eigenvalues below 1e-12, use the limiting value g(lambda) = c.
+
+    Args:
+        U (torch.Tensor): Feature covariance matrix of shape (p, p).
+        V (torch.Tensor): Feature-noise cross-covariance matrix
+            of shape (p, d).
+        taus (iterable): Training times at which to evaluate A(tau).
+        t (float): Fixed diffusion time.
+        d (int): Data dimension.
+
+    Returns:
+        list[torch.Tensor]: One tensor of shape (d, p) for
+            each requested training time.
+    """
+
+    # Determine the number of random features.
+    p = U.shape[0]
+
+    # Calculate the diffusion noise variance.
+    delta_t = 1.0 - math.exp(-2.0 * t)
+
+    # Validate matrix dimensions.
+    if U.ndim != 2 or U.shape[0] != U.shape[1]:
+        raise ValueError("U must be a square matrix of shape (p, p).")
+
+    if V.ndim != 2 or V.shape[0] != p or V.shape[1] != d:
+        raise ValueError("V must have shape (p, d).")
+
+    if d <= 0 or p <= 0:
+        raise ValueError("Both d and p must be positive.")
+
+    if t < 0:
+        raise ValueError("Diffusion time t must be non-negative.")
+
+    # At t = 0, Delta_t = 0 and the gradient flow remains at A(0) = 0.
+    if delta_t == 0.0:
+        return [torch.zeros_like(V.T) for _ in taus]
+
+    # Diagonalize U once using its symmetric eigendecomposition.
+    eigenvalues, Q = torch.linalg.eigh(U)
+
+    # Calculate the matrix product shared by every training time.
+    VtQ = V.T @ Q
+
+    results = []
+
+    # Evaluate the exact solution at every requested training time.
+    for tau in taus:
+
+        if tau < 0:
+            raise ValueError("Training times must be non-negative.")
+
+        # Calculate the time-dependent constant.
+        c = 2.0 * delta_t * d * tau / p
+
+        # Allocate the spectral function values.
+        g = torch.empty_like(eigenvalues)
+
+        # Eigenvalues below 1e-12 use the limiting value g = c.
+        # This also handles zero and slightly negative eigenvalues.
+        small = eigenvalues < 1e-12
+        large = ~small
+
+        g[small] = c
+
+        # Use expm1 for better numerical accuracy when c * lambda
+        # is small but the eigenvalue is above the cutoff.
+        g[large] = (
+            -torch.expm1(-c * eigenvalues[large])
+            / eigenvalues[large]
+        )
+
+        # Apply the spectral function to the eigenspace.
+        # Scaling columns of VtQ is equivalent to multiplying
+        # by diag(g) without explicitly constructing that matrix.
+        solution = (
+            -math.sqrt(p / delta_t)
+            * ((VtQ * g.unsqueeze(0)) @ Q.T)
+        )
+
+        results.append(solution)
+
+    return results
+
