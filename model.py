@@ -216,3 +216,102 @@ def empirical_denoiser(x, alpha_bar_t, train):
     # Return the prediction using the original input dtype.
     return noise_pred.to(dtype=x.dtype)
 
+# Step 4 - sde_sample
+import math
+
+
+@torch.no_grad()
+def sde_sample(denoiser, x, alpha_bar, n_steps, generator=None):
+    """
+    Generate samples by integrating the reverse diffusion process
+    from pure Gaussian noise to the data distribution.
+
+    Uses the Euler-Maruyama method to solve the backward SDE.
+
+    Args:
+        denoiser (callable): Noise predictor accepting (x, k), where
+            x has shape (M, d) and k has shape (M,).
+        x (torch.Tensor): Initial Gaussian noise of shape (M, d).
+        alpha_bar (torch.Tensor): Cumulative noise schedule of
+            length T + 1, with alpha_bar[0] = 1.
+        n_steps (int): Number of reverse diffusion integration steps.
+        generator (torch.Generator, optional): Random number generator
+            used to generate reproducible Gaussian noise.
+
+    Returns:
+        torch.Tensor: Generated samples of shape (M, d).
+    """
+
+    if x.ndim != 2:
+        raise ValueError("x must have shape (M, d).")
+
+    if alpha_bar.ndim != 1 or alpha_bar.numel() < 2:
+        raise ValueError("alpha_bar must be a 1D tensor of length T + 1.")
+
+    if not isinstance(n_steps, int) or isinstance(n_steps, bool) or n_steps < 1:
+        raise ValueError("n_steps must be a positive integer.")
+
+    # Total number of diffusion steps.
+    T = alpha_bar.numel() - 1
+
+    # Construct the reverse-time step indices using integer division.
+    # The sequence starts at T and ends at 0.
+    steps = [
+        T * (n_steps - i) // n_steps
+        for i in range(n_steps + 1)
+    ]
+
+    # Integrate the backward diffusion process.
+    for i in range(n_steps):
+
+        # Current and next diffusion indices.
+        a = steps[i]
+        b = steps[i + 1]
+
+        # Obtain the cumulative noise levels.
+        alpha_a = alpha_bar[a].item()
+        alpha_b = alpha_bar[b].item()
+
+        # Convert discrete diffusion indices into continuous time.
+        t_a = -0.5 * math.log(alpha_a)
+        t_b = -0.5 * math.log(alpha_b)
+
+        # Time interval for this reverse diffusion step.
+        dt = t_a - t_b
+
+        if dt < 0:
+            raise ValueError("alpha_bar must produce nonnegative reverse-time intervals.")
+
+        # Create a long tensor containing the current step index
+        # for every sample in the batch.
+        k = torch.full(
+            (x.shape[0],),
+            a,
+            dtype=torch.long,
+            device=x.device
+        )
+
+        # Compute the predicted noise.
+        epsilon = denoiser(x, k)
+
+        # Convert the noise prediction into the score function.
+        score = -epsilon / math.sqrt(1.0 - alpha_a)
+
+        # Euler-Maruyama deterministic update.
+        x = x + (x + 2.0 * score) * dt
+
+        # Add stochastic noise except on the final step,
+        # which lands at diffusion index zero.
+        if i < n_steps - 1:
+
+            z = torch.randn(
+                x.shape,
+                generator=generator,
+                dtype=x.dtype,
+                device=x.device
+            )
+
+            x = x + math.sqrt(2.0 * dt) * z
+
+    return x
+

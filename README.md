@@ -13,6 +13,7 @@ python scaffold.py
 - [x] **1.** noise_schedule
 - [x] **2.** gmm_denoiser
 - [x] **3.** empirical_denoiser
+- [x] **4.** sde_sample
 
 ---
 
