@@ -582,3 +582,130 @@ def denoising_loss(denoiser, x0, alpha_bar, k, xi):
     # Average the loss over all noise draws.
     return total_loss / N
 
+# Step 8 - Denoiser
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class Denoiser(nn.Module):
+    """
+    Residual denoising network that predicts injected Gaussian noise.
+
+    Architecture:
+        Input layer: Linear(d, W)
+
+        Three residual blocks:
+            h = norm(h + fc2(silu(fc1(h + e))))
+
+        Output layer: Linear(W, d)
+
+    where e is the sinusoidal embedding of the diffusion step.
+    """
+
+    def __init__(self, d, W):
+        super().__init__()
+
+        if W % 2 != 0:
+            raise ValueError("W must be an even number.")
+
+        self.W = W
+
+        # Project input data into the hidden dimension.
+        self.inp = nn.Linear(d, W)
+
+        # First and second linear transformations in each residual block.
+        self.fc1 = nn.ModuleList([
+            nn.Linear(W, W) for _ in range(3)
+        ])
+
+        self.fc2 = nn.ModuleList([
+            nn.Linear(W, W) for _ in range(3)
+        ])
+
+        # Layer normalization for the three residual blocks.
+        self.norm = nn.ModuleList([
+            nn.LayerNorm(W) for _ in range(3)
+        ])
+
+        # Project hidden representations back to the data dimension.
+        self.out = nn.Linear(W, d)
+
+    def time_embedding(self, k):
+        """
+        Generate sinusoidal embeddings for diffusion-step indices.
+
+        The frequencies are defined as:
+
+            f_j = 10000^(-j / (W / 2))
+
+        The first half of the embedding contains sine values,
+        and the second half contains cosine values.
+
+        Args:
+            k (torch.Tensor): Long tensor of shape (B,) containing
+                diffusion-step indices.
+
+        Returns:
+            torch.Tensor: Time embeddings of shape (B, W).
+        """
+
+        # Generate frequency indices on the same device as k.
+        j = torch.arange(
+            self.W // 2,
+            device=k.device,
+            dtype=torch.float32
+        )
+
+        # Calculate the sinusoidal frequencies.
+        frequencies = torch.exp(
+            -math.log(10000.0) * j / (self.W / 2)
+        )
+
+        # Convert integer step indices to float and calculate angles.
+        angles = k.to(torch.float32).unsqueeze(1) * frequencies.unsqueeze(0)
+
+        # Concatenate sine and cosine embeddings.
+        embedding = torch.cat(
+            [
+                torch.sin(angles),
+                torch.cos(angles)
+            ],
+            dim=1
+        )
+
+        return embedding
+
+    def forward(self, x, k):
+        """
+        Predict injected noise from noisy inputs and diffusion steps.
+
+        Args:
+            x (torch.Tensor): Noisy input points of shape (B, d).
+            k (torch.Tensor): Long tensor of shape (B,) containing
+                one diffusion-step index per input row.
+
+        Returns:
+            torch.Tensor: Predicted noise of shape (B, d).
+        """
+
+        # Embed the diffusion-step indices.
+        e = self.time_embedding(k)
+
+        # Project the noisy input into the hidden representation.
+        h = self.inp(x)
+
+        # Apply the three residual blocks.
+        for i in range(3):
+
+            # Apply the first linear layer with time information.
+            residual = self.fc1[i](h + e)
+
+            # Apply SiLU activation and the second linear layer.
+            residual = self.fc2[i](F.silu(residual))
+
+            # Add the residual connection and normalize.
+            h = self.norm[i](h + residual)
+
+        # Project the final hidden representation to the data dimension.
+        return self.out(h)
+
